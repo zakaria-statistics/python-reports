@@ -1,0 +1,160 @@
+stages:
+  - code_quality
+  - security
+  - report
+
+# -------------------------------------------
+# 1) GLOBAL CODE QUALITY GATE (SonarQube)
+# Dimensions covered:
+#   - Code quality (bugs, code smells, maintainability)
+#   - Light SAST (security hotspots, some vulns)
+#   - Duplications, coverage (if you send reports)
+#   - Quality Gate on New Code / Overall
+# -------------------------------------------
+sonarqube-analysis:
+  stage: code_quality
+  image: maven:3.9.6-eclipse-temurin-17
+  script: |
+    mvn -B clean package -Dmaven.test.skip=true
+    mvn sonar:sonar \
+      -Dsonar.host.url=${SONAR_HOST_URL} \
+      -Dsonar.login=${SONAR_TOKEN}
+  artifacts:
+    when: always
+    paths:
+      - target
+  allow_failure: true
+  rules:
+    - if: '$CI_COMMIT_REF_NAME == "sast"'
+
+
+# -------------------------------------------
+# 2) JAVA STYLE + STATIC CODE QUALITY (Checkstyle & PMD)
+# Dimensions covered:
+#   - Coding standards / style conventions (Checkstyle)
+#   - Additional static rules & code smells (PMD)
+# NOTE:
+#   - No SpotBugs here -> avoid duplication with security job below.
+# -------------------------------------------
+java-style-and-quality:
+  stage: code_quality
+  image: maven:3.9.6-eclipse-temurin-17
+  script: |
+    mvn -B -DskipTests=true checkstyle:check || true
+    mvn -B -DskipTests=true pmd:check -Dpmd.failOnViolation=false || true
+  artifacts:
+    when: always
+    paths:
+      - target/checkstyle-result.xml
+      - target/pmd.xml
+  allow_failure: true
+  rules:
+    - if: '$CI_COMMIT_REF_NAME == "sast"'
+
+
+# -------------------------------------------
+# 3) JAVA sast (SpotBugs + FindSecBugs rules)
+# Dimensions covered:
+#   - Deeper bug detection (nulls, concurrency, etc.) via SpotBugs
+#   - Code-level security analysis (sast) via FindSecBugs plugin
+# -------------------------------------------
+java-security-spotbugs:
+  stage: security
+  image: maven:3.9.6-eclipse-temurin-17
+  script:
+    # Assumes SpotBugs + FindSecBugs configured in pom.xml
+    - mvn -B -DskipTests=true spotbugs:spotbugs -Dspotbugs.threshold=High
+  artifacts:
+    when: always
+    paths:
+      - target/spotbugsXml.xml
+  allow_failure: true
+  rules:
+    - if: '$CI_COMMIT_REF_NAME == "sast"'
+
+
+# -------------------------------------------
+# 4) DEPENDENCY VULNERABILITIES (OWASP Dependency-Check)
+# Dimensions covered:
+#   - Software Composition Analysis (SCA)
+#   - CVE detection on 3rd-party libraries
+#   - Policy on CVSS score (fail or not)
+# -------------------------------------------
+owasp-dependency-check:
+  stage: security
+  image: maven:3.9.6-eclipse-temurin-17
+  variables:
+    # if you want the job to fail only on high vulns, set 7.0
+    DEPENDENCY_CHECK_FAIL_SCORE: "7.0"
+  script:
+    - echo "Running OWASP Dependency-Check (Maven plugin)..."
+    - |
+      mvn -B org.owasp:dependency-check-maven:check \
+        -Dformat=JSON \
+        -DfailBuildOnCVSS=${DEPENDENCY_CHECK_FAIL_SCORE} \
+        ${NVD_API_KEY:+-DnvdApiKey=${NVD_API_KEY}} \
+        -DdataDirectory=.dependency-check
+  cache:
+    key: dependency-check
+    paths:
+      - .dependency-check
+  artifacts:
+    when: always
+    paths:
+      # - target/dependency-check-report.html
+      - target/dependency-check-report.json
+      # - target/dependency-check-report.xml
+  allow_failure: true
+  rules:
+    - if: '$CI_COMMIT_REF_NAME == "sast"'
+
+
+# -------------------------------------------
+# 5) SECRET SCANNING (Gitleaks)
+# Dimensions covered:
+#   - Detection of hard-coded secrets in repository
+#   - Credentials, tokens, API keys, etc.
+# -------------------------------------------
+gitleaks:
+  stage: security
+  image:
+    name: zricethezav/gitleaks:latest
+    entrypoint: [""]
+  script:
+    - gitleaks detect --source . --report-format json --report-path target/gitleaks-report.json
+  artifacts:
+    when: always
+    paths:
+      - target/gitleaks-report.json
+  allow_failure: true
+  rules:
+    - if: '$CI_COMMIT_REF_NAME == "sast"'
+
+
+# -------------------------------------------
+# 6) LLM-BASED AGGREGATED REPORT
+# Dimensions covered:
+#   - Aggregation of all above tools (quality + security)
+#   - Human-readable / management-friendly summary
+#   - Email preview / JSON report for further automation
+# -------------------------------------------
+llm-report:
+  stage: report
+  image: python:3.12
+  needs:
+    - job: sonarqube-analysis
+    - job: java-style-and-quality
+    - job: java-security-spotbugs
+    - job: owasp-dependency-check
+    - job: gitleaks
+  before_script:
+    - pip install -r llm_report/requirements.txt
+  script:
+    - python -m llm_report.main
+  artifacts:
+    when: always
+    paths:
+      - llm-report.json
+      # s- llm-email-preview.txt
+  rules:
+    - if: '$CI_COMMIT_REF_NAME == "sast"'
