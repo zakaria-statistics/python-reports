@@ -2,6 +2,12 @@
 
 LLM-assisted aggregator for CI security and code-quality tools. The pipeline collects Checkstyle, PMD, SpotBugs/FindSecBugs, OWASP Dependency-Check, Gitleaks, and SonarQube data, then asks an LLM to craft a concise summary, generates a PDF, and optionally emails it.
 
+```
+ Checkstyle, PMD, SpotBugs ─┐
+ Dependency-Check, Gitleaks ┼──► collect ──► LLM ──► llm-report.json
+ SonarQube API ─────────────┘                        llm-report.pdf ──► email (optional)
+```
+
 ## What it does
 - Parses Maven-generated reports from `target/` and merges them with live SonarQube APIs (vulnerabilities, hotspots, quality gate, measures).
 - Calls an LLM with a strict JSON prompt to classify overall status and propose remediation suggestions.
@@ -23,9 +29,9 @@ Environment variables (see `llm_report/config.py`):
 ## Local run
 ```bash
 python -m venv .venv
-.venv\Scripts\activate  # Windows
+source .venv/bin/activate
 pip install -r llm_report/requirements.txt
-set LLM_API_KEY=your_key_here
+export LLM_API_KEY=your_key_here
 # Optional: set SONAR_* and SMTP_* if needed
 python -m llm_report.main
 ```
@@ -39,6 +45,7 @@ Outputs land in the repo root as `llm-report.json` and `llm-report.pdf`. Email i
 - `gitleaks`: secrets scan.
 - `llm-report`: installs Python deps, runs `python -m llm_report.main`, publishes artifacts `llm-report.json` (and PDF if generated).
 
-## Repo metadata
-- Repository name: `python-reports`
-- First commit: `4b4747bf2de1dc83cc0bcf9f4f49b76a164da7ea` — "ft: worked version"
+## Limits
+- The pipeline jobs only run on a branch named `sast`, and expect a Maven project with the report plugins configured.
+- Scan results are sent to the LLM endpoint you configure. Check that this is allowed before using it on private code.
+- The model can be wrong. Treat the report as a starting point, not as a decision.
